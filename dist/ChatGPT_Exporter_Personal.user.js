@@ -3,7 +3,7 @@
 // @name:zh-CN               ChatGPT Exporter Personal
 // @name:zh-TW               ChatGPT Exporter Personal
 // @namespace          MatKave/chatgpt-exporter-personal-fork
-// @version            2.40.0.58
+// @version            2.40.1.60
 // @author             Personal Fork (MatKave/chatgpt-exporter-personal-fork)
 // @description        Upstream ChatGPT Exporter with optional Beijing timestamps and single-file Markdown image references
 // @description:zh-CN  基于官方版；保留北京时间、创建时间和 Markdown 单文件图片短引用等定制
@@ -9399,6 +9399,27 @@ SOFTWARE.
 		onHasMore?.(result.length >= maxConversations);
 		return result;
 	}
+	async function fetchHiddenProjectConversations(projects, inMainList, maxConversations, onBatch) {
+		const found = [];
+		for (const project of projects) {
+			let cursor = 0;
+			let firstPage = true;
+			while (found.length < maxConversations) {
+				const page = await fetchProjectConversations(project.id, cursor, 50);
+				const items = page.items ?? [];
+				const missing = items.filter((c) => !inMainList(c.id));
+				if (firstPage && items.length > 0 && missing.length === 0) break;
+				firstPage = false;
+				if (missing.length > 0) {
+					found.push(...missing);
+					onBatch?.(missing);
+				}
+				if (items.length === 0 || page.cursor == null) break;
+				cursor = page.cursor;
+			}
+		}
+		return found;
+	}
 	async function archiveConversation(chatId) {
 		const { success } = await fetchApi(conversationApi(chatId), {
 			method: "PATCH",
@@ -14219,7 +14240,13 @@ SOFTWARE.
 		const [exportSource, setExportSource] = h("API");
 		const [apiConversations, setApiConversations] = h([]);
 		const [localConversations, setLocalConversations] = h([]);
-		const conversations = exportSource === "API" ? apiConversations : localConversations;
+		const [hiddenConversations, setHiddenConversations] = h([]);
+		const allApiConversations = F$1(() => {
+			if (hiddenConversations.length === 0) return apiConversations;
+			const ids = new Set(apiConversations.map((c) => c.id));
+			return [...apiConversations, ...hiddenConversations.filter((c) => !ids.has(c.id))];
+		}, [apiConversations, hiddenConversations]);
+		const conversations = exportSource === "API" ? allApiConversations : localConversations;
 		const [projects, setProjects] = h([]);
 		const [selectedProjectId, setSelectedProjectId] = h(null);
 		const [projectsLoading, setProjectsLoading] = h(false);
@@ -14405,6 +14432,7 @@ SOFTWARE.
 			const off = archiveQueue.on("done", () => {
 				setProcessing(false);
 				setApiConversations((prev) => prev.filter((c) => !selected.some((s) => s.id === c.id)));
+				setHiddenConversations((prev) => prev.filter((c) => !selected.some((s) => s.id === c.id)));
 				dropFromListCache(selected);
 				setSelected([]);
 				alert(t("Conversation Archived Message"));
@@ -14419,6 +14447,7 @@ SOFTWARE.
 			const off = deleteQueue.on("done", () => {
 				setProcessing(false);
 				setApiConversations((prev) => prev.filter((c) => !selected.some((s) => s.id === c.id)));
+				setHiddenConversations((prev) => prev.filter((c) => !selected.some((s) => s.id === c.id)));
 				dropFromListCache(selected);
 				setSelected([]);
 				alert(t("Conversation Deleted Message"));
@@ -14565,13 +14594,27 @@ SOFTWARE.
 			const gen = ++fetchGenRef.current;
 			const alive = () => gen === fetchGenRef.current;
 			setSelected([]);
+			setHiddenConversations([]);
+			const loadHiddenProjectConversations = async (mainIds) => {
+				const projects = await fetchProjects();
+				if (!alive()) return;
+				await fetchHiddenProjectConversations(projects, (id) => mainIds.has(id), exportAllLimit, (batch) => {
+					if (alive()) setHiddenConversations((prev) => [...prev, ...batch]);
+				});
+			};
 			const cache = selectedProjectId === null && listCache?.limit === exportAllLimit ? listCache : null;
 			if (cache) {
 				setApiConversations(cache.items);
 				setHasMore(cache.hasMore);
 				setTotalAvailable(cache.total);
 				setError("");
-				setLoading(false);
+				setLoading(true);
+				loadHiddenProjectConversations(new Set(cache.items.map((c) => c.id))).catch((err) => {
+					console.error("Error fetching project conversations:", err);
+					if (alive()) setError(describeListLoadError(err));
+				}).finally(() => {
+					if (alive()) setLoading(false);
+				});
 				refreshConversationList(cache.items, (offset, limit) => fetchConversationsPage(null, offset, limit), 100, exportAllLimit).then(({ head, total }) => {
 					if (listCache) listCache = {
 						...listCache,
@@ -14601,13 +14644,14 @@ SOFTWARE.
 			}, (error) => {
 				loadFailed = true;
 				if (alive()) setError(describeListLoadError(error));
-			}).then((items) => {
+			}).then(async (items) => {
 				if (selectedProjectId === null && items.length > 0 && !loadFailed) listCache = {
 					limit: exportAllLimit,
 					items,
 					hasMore: loadedHasMore,
 					total: null
 				};
+				if (selectedProjectId === null && !loadFailed && alive()) await loadHiddenProjectConversations(new Set(items.map((c) => c.id)));
 			}).catch((err) => {
 				if (!alive()) return;
 				console.error("Error fetching conversations:", err);
