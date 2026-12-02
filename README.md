@@ -23,7 +23,7 @@ Message timestamps are optional and can be enabled in the export settings. Refer
 
 ## Optional local delivery to Conversation Manager
 
-Start a sync from the desktop manager while signed in to ChatGPT in Edge. A one-time ticket opens Exporter's native bulk dialog. **Catalog only** delivers the visible conversation IDs, titles and dates. **Include bodies** also delivers original JSON for the IDs the desktop manager still needs. Exporter uses its existing queue, cancellation and rate-limit handling. A later sync retries missing records. A failed or capped list cannot replace the last catalog.
+Start a sync from the desktop manager while signed in to ChatGPT in Edge. A one-time ticket starts Exporter's native queue in a dedicated ChatGPT tab. A small status panel shows progress and cancellation. Ordinary manual exports keep their full dialog. **Catalog only** delivers the visible conversation IDs, titles and dates. **Include bodies** also delivers original JSON for the IDs the desktop manager still needs. Exporter uses its existing queue, cancellation and rate-limit handling. A later sync retries missing records. A failed or capped list cannot replace the last catalog.
 
 The receiver is fixed to loopback at `127.0.0.1:43129`. Ordinary ChatGPT tabs do not activate delivery. This is a third-party integration. Its catalog covers the conversations the native Exporter can list in the selected account and workspace.
 

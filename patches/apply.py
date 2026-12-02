@@ -405,3 +405,55 @@ edit('src/api.ts', [
 api_file=base/'src/api.ts'
 api_file.write_text("import { managerActive as checkManagerFlag } from './personal/manager'\n" + api_file.read_text(encoding='utf-8'),encoding='utf-8')
 (base/'tests/manager-dialog.test.tsx').write_text((root/'tests/manager-dialog.test.tsx').read_text(encoding='utf-8-sig'), encoding='utf-8')
+
+# Keep Exporter's queue mounted in a nonmodal status panel on dedicated sync tabs.
+edit('src/ui/ExportDialog.tsx', [
+    ("import { managerActive, desktop,", """import { createPortal } from 'preact/compat'
+import { managerActive, closeDesktopRequest, desktop,"""),
+    ("    const startDelivery = useRef(false)", """    const startDelivery = useRef(false)
+    const [deliveryState, setDeliveryState] = useState<'listing' | 'exporting' | 'done' | 'failed'>('listing')"""),
+    ("                        if (wanted.length && alive()) {", """                        if (alive()) setDeliveryState(wanted.length ? 'exporting' : 'done')
+                        if (wanted.length && alive()) {"""),
+    ("                const skipped = skippedRef.current", """                const skipped = skippedRef.current
+                if (managerActive) setDeliveryState(skipped.length ? 'failed' : 'done')"""),
+    ("            if (exportType === localFormat) void desktop", """            if (exportType === localFormat) setDeliveryState('failed')
+            if (exportType === localFormat) void desktop"""),
+    ("    const probeLabel = probeStatus", """    const latestProgress = useRef(progress)
+    latestProgress.current = progress
+    useEffect(() => {
+        if (!managerActive || deliveryState !== 'exporting') return
+        const report = () => {
+            const { completed, currentStatus, rateLimitWaitSecs } = latestProgress.current
+            void desktop('progress', { completed, currentStatus, rateLimitWaitSecs }).catch(() => {})
+        }
+        const timer = setInterval(report, 10000)
+        return () => clearInterval(timer)
+    }, [deliveryState])
+
+    if (managerActive) {
+        const finished = deliveryState === 'done'
+        const failed = !!error || deliveryState === 'failed'
+        const summary = failed ? (error || '部分正文交付失败，可以回会话簿重试')
+            : finished ? '同步完成，可以关闭此标签页'
+                : deliveryState === 'listing' ? '正在读取会话清单'
+                    : progress.currentStatus === 'rate_limited' ? '正在按 Exporter 的速率限制等待'
+                        : '已读取正文 ' + progress.completed + ' / ' + progress.total
+        return (
+            <aside aria-label="会话簿同步" style={{position:'fixed', bottom:16, right:16, zIndex:2147483646, padding:'10px 14px', border:'1px solid #bbc9bd', borderRadius:8, background:'#f7faf7', color:'#203c2b', font:'14px system-ui', display:'flex', alignItems:'center', gap:12}}>
+                <span role="status">{summary}</span>
+                <button type="button" className="ce-button ce-button-neutral" onClick={() => {
+                    if (!finished && !failed) {
+                        cancelExport()
+                        void desktop('error', {message:'已取消，已保存的正文可用于下次增量同步。'}).catch(() => {})
+                    }
+                    closeDesktopRequest()
+                    onClose()
+                }}>{finished || failed ? '收起' : '取消同步'}</button>
+            </aside>
+        )
+    }
+
+    const probeLabel = probeStatus"""),
+    ("    const onChange = (value: boolean) => {", """    if (managerActive) return open ? createPortal(<DialogContent format={format} onClose={() => onOpenChange(false)} />, document.body) : null
+    const onChange = (value: boolean) => {"""),
+])

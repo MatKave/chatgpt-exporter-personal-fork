@@ -8,7 +8,7 @@ export const localFormat = 'Conversation Manager'
 export let managerActive = false
 let claimed = false
 
-export async function desktop<T>(action: 'hello' | 'catalog' | 'record' | 'error', payload: unknown): Promise<T> {
+export async function desktop<T>(action: 'hello' | 'catalog' | 'record' | 'progress' | 'error', payload: unknown): Promise<T> {
     if (!managerTicket) throw new Error('没有本机同步任务')
     return new Promise((resolve, reject) => {
         GM_xmlhttpRequest({
@@ -40,4 +40,8 @@ export async function claimDesktopRequest() {
 export async function deliverRecords(_format: string, records: { id: string }[]) {
     for (const record of records) await desktop('record', record)
     return true
+}
+
+export function closeDesktopRequest() {
+    managerActive = false
 }

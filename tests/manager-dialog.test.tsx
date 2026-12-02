@@ -32,6 +32,9 @@ it('delivers the full catalog and automatically exports only revisions requested
     try {
         await act(async () => render(<ExportDialog format="json" open onOpenChange={() => {}} />, root))
         await vi.waitFor(() => expect(record).toHaveBeenCalledTimes(1), { timeout: 5000 })
+        expect(document.querySelector('dialog')).toBeNull()
+        expect(document.querySelectorAll('input[type=checkbox], select')).toHaveLength(0)
+        expect(document.querySelector('aside[aria-label="会话簿同步"]')).toBeTruthy()
         expect(catalog).toHaveBeenCalledWith('catalog', { rows: expect.arrayContaining([
             expect.objectContaining({ id: 'existing' }), expect.objectContaining({ id: 'changed' }),
         ]) })
