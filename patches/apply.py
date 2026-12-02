@@ -343,3 +343,65 @@ p['description:zh-CN']='基于官方版；保留北京时间、创建时间和 M
 p['description:zh-TW']=p['description:zh-CN']
 pkg.write_text(json.dumps(p,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
 print('Source patches OK; official tests & pnpm build must still pass.')
+# Optional loopback sink. On normal tabs the original menu, formats and loading limit are unchanged.
+(personal/'manager.ts').write_text((root/'patches/manager.ts').read_text(encoding='utf-8-sig'), encoding='utf-8')
+patch('vite.config.ts', "'namespace': packageJson.author,", "'namespace': packageJson.author,\n                'connect': ['127.0.0.1'],")
+edit('src/ui/Menu.tsx', [
+    ("import { useCallback,", "import { claimDesktopRequest } from '../personal/manager'\nimport { useCallback,"),
+    ("    const [exportOpen, setExportOpen] = useState(false)", """    const [exportOpen, setExportOpen] = useState(false)
+    useEffect(() => { void claimDesktopRequest().then(ok => { if (ok) setExportOpen(true) }) }, [])"""),
+])
+edit('src/ui/ExportDialog.tsx', [
+    ("import { exportAllToJson,", "import { managerActive, desktop, deliverRecords, localFormat } from '../personal/manager'\nimport { exportAllToJson,"),
+    ("const { enableMeta, exportMetaList, exportAllLimit, imageMode } = useSettingContext()", """const { enableMeta, exportMetaList, exportAllLimit: normalLimit, imageMode } = useSettingContext()
+    // Same maximum as the native bulk export slider, only for an explicit desktop request.
+    const exportAllLimit = managerActive ? 20000 : normalLimit
+    const startDelivery = useRef(false)"""),
+    ("{ label: 'Markdown', callback: exportAllToMarkdown, folder: true },","...(managerActive ? [{ label: localFormat, callback: deliverRecords, folder: false }] : []),\n        { label: 'Markdown', callback: exportAllToMarkdown, folder: true },"),
+    ("const skipImages = exportType === 'JSON'","const skipImages = exportType === localFormat || exportType === 'JSON'"),
+    ("markExported(exportType, conversations)", "if (exportType !== localFormat) markExported(exportType, conversations)"),
+    ("console.error('Export failed:', err)", "if (exportType === localFormat) void desktop('error', { message: '正文交付中断，可重新同步并续传。' }).catch(() => {})\n            console.error('Export failed:', err)"),
+    ("if (skipped.length > 0) {", "if (skipped.length > 0) {\n                    if (managerActive) void desktop('error', { message: 'Exporter 跳过部分正文，可重新同步并续传。' }).catch(() => {})"),
+    ("    // Fetch projects on mount","""    useEffect(() => {
+        if (startDelivery.current && selected.length > 0 && exportType === localFormat && !processing) {
+            startDelivery.current = false
+            exportAllFromApi()
+        }
+    }, [selected, exportType, processing, exportAllFromApi])
+
+    // Fetch projects on mount"""),
+    ("await fetchHiddenProjectConversations(projects, id => mainIds.has(id)", "return await fetchHiddenProjectConversations(projects, id => mainIds.has(id)"),
+    ("const cache = selectedProjectId === null && listCache?", "const cache = !managerActive && selectedProjectId === null && listCache?"),
+    ("                    await loadHiddenProjectConversations(new Set(items.map(c => c.id)))","""                    const extra = await loadHiddenProjectConversations(new Set(items.map(c => c.id)))
+                    if (managerActive && alive() && extra) {
+                        if (loadedHasMore || extra.length >= exportAllLimit) throw new Error('原生清单达到容量上限，保留上次索引')
+                        const visible = [...new Map([...items, ...extra].map(row => [row.id, row])).values()]
+                        const rows = visible.map(({ id, title, create_time, update_time, ...flags }) => ({
+                            id, title, create_time, update_time,
+                            is_archived: Reflect.get(flags, 'is_archived'), is_deleted: Reflect.get(flags, 'is_deleted'),
+                            is_visible: Reflect.get(flags, 'is_visible'), status: Reflect.get(flags, 'status'),
+                            deleted_at: Reflect.get(flags, 'deleted_at'), is_temporary_chat: flags.is_temporary_chat,
+                        }))
+                        const { wanted } = await desktop<{ wanted: string[] }>('catalog', { rows })
+                        if (wanted.length && alive()) {
+                            const ids = new Set(wanted)
+                            startDelivery.current = true
+                            setExportType(localFormat)
+                            setSelected(visible.filter(row => ids.has(row.id)))
+                        }
+                    }"""),
+    ("                loadFailed = true", "                loadFailed = true\n                if (managerActive) void desktop('error', { message: 'Exporter 未能读完列表，保留上次索引。' }).catch(() => {})"),
+    ("console.error('Error fetching conversations:', err)", "if (managerActive) void desktop('error', { message: '清单读取或本地交付失败，请查看 Exporter 窗口。' }).catch(() => {})\n                console.error('Error fetching conversations:', err)"),
+])
+
+# Reject a truncated native listing before it can replace the last local account snapshot.
+edit('src/api.ts', [
+    ("            if (!result.items) {", '''            if (checkManagerFlag && (!Array.isArray(result.items) || result.has_missing_conversations ||
+                (typeof result.total === 'number' && result.items.length < limit && conversations.length + (result.items?.length ?? 0) < result.total))) {
+                throw new Error('Exporter returned an incomplete list')
+            }
+            if (!result.items) {'''),
+])
+api_file=base/'src/api.ts'
+api_file.write_text("import { managerActive as checkManagerFlag } from './personal/manager'\n" + api_file.read_text(encoding='utf-8'),encoding='utf-8')
+(base/'tests/manager-dialog.test.tsx').write_text((root/'tests/manager-dialog.test.tsx').read_text(encoding='utf-8-sig'), encoding='utf-8')

@@ -21,6 +21,12 @@ Text exports also include Windows-friendly encoding and filename handling. Other
 
 Message timestamps are optional and can be enabled in the export settings. Reference-style images are the default for a new installation; upstream's **Embed** and **Files** image options remain available. If you have a saved filename pattern from an earlier installation, the settings include a control to restore this build's default.
 
+## Optional local delivery to Conversation Manager
+
+Start a sync from the desktop manager while signed in to ChatGPT in Edge. A one-time ticket opens Exporter's native bulk dialog. **Catalog only** delivers the visible conversation IDs, titles and dates. **Include bodies** also delivers original JSON for the IDs the desktop manager still needs. Exporter uses its existing queue, cancellation and rate-limit handling. A later sync retries missing records. A failed or capped list cannot replace the last catalog.
+
+The receiver is fixed to loopback at `127.0.0.1:43129`. Ordinary ChatGPT tabs do not activate delivery. This is a third-party integration. Its catalog covers the conversations the native Exporter can list in the selected account and workspace.
+
 ## Updates and building
 
 GitHub Actions checks the latest upstream source daily, applies the custom patches, and publishes an updated userscript only after the build and tests pass. A change to upstream that breaks a patch stops that publication; it isn't automatically rewritten. Tampermonkey uses this repository's `@updateURL` to check for released updates.
