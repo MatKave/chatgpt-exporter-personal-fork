@@ -3,7 +3,7 @@
 // @name:zh-CN               ChatGPT Exporter Personal
 // @name:zh-TW               ChatGPT Exporter Personal
 // @namespace          MatKave/chatgpt-exporter-personal-fork
-// @version            2.40.1.62
+// @version            2.40.1.63
 // @author             Personal Fork (MatKave/chatgpt-exporter-personal-fork)
 // @description        Upstream ChatGPT Exporter with optional Beijing timestamps and single-file Markdown image references
 // @description:zh-CN  基于官方版；保留北京时间、创建时间和 Markdown 单文件图片短引用等定制
@@ -573,6 +573,9 @@ SOFTWARE.
 	async function deliverRecords(_format, records) {
 		for (const record of records) await desktop("record", record);
 		return true;
+	}
+	function closeDesktopRequest() {
+		managerActive = false;
 	}
 	var import_dist = __toESM(__commonJSMin(((exports) => {
 		var __assign = exports && exports.__assign || function() {
@@ -14264,6 +14267,7 @@ SOFTWARE.
 		const { enableMeta, exportMetaList, exportAllLimit: normalLimit, imageMode } = useSettingContext();
 		const exportAllLimit = managerActive ? 2e4 : normalLimit;
 		const startDelivery = _$1(false);
+		const [deliveryState, setDeliveryState] = h("listing");
 		const metaList = F$1(() => enableMeta ? exportMetaList : [], [enableMeta, exportMetaList]);
 		const exportAllOptions = F$1(() => [
 			...managerActive ? [{
@@ -14436,6 +14440,7 @@ SOFTWARE.
 			try {
 				await callback(fileNameFormat, conversations, metaList, selectedProject?.display.name, partIndex, totalParts, target);
 			} catch (err) {
+				if (exportType === "Conversation Manager") setDeliveryState("failed");
 				if (exportType === "Conversation Manager") desktop("error", { message: "正文交付中断，可重新同步并续传。" }).catch(() => {});
 				console.error("Export failed:", err);
 				alert(t("Export Failed", { error: err instanceof Error ? err.message : String(err) }));
@@ -14476,6 +14481,7 @@ SOFTWARE.
 				} else {
 					setProcessing(false);
 					const skipped = skippedRef.current;
+					if (managerActive) setDeliveryState(skipped.length ? "failed" : "done");
 					if (skipped.length > 0) {
 						if (managerActive) desktop("error", { message: "Exporter 跳过部分正文，可重新同步并续传。" }).catch(() => {});
 						const shown = skipped.slice(0, MAX_SKIPPED_SHOWN).map((name) => `- ${name}`);
@@ -14743,6 +14749,7 @@ SOFTWARE.
 							deleted_at: Reflect.get(flags, "deleted_at"),
 							is_temporary_chat: flags.is_temporary_chat
 						})) });
+						if (alive()) setDeliveryState(wanted.length ? "exporting" : "done");
 						if (wanted.length && alive()) {
 							const ids = new Set(wanted);
 							startDelivery.current = true;
@@ -14803,6 +14810,59 @@ SOFTWARE.
 				setProbeStatus("error");
 			}
 		}, []);
+		const latestProgress = _$1(progress);
+		latestProgress.current = progress;
+		p(() => {
+			if (!managerActive || deliveryState !== "exporting") return;
+			const report = () => {
+				const { completed, currentStatus, rateLimitWaitSecs } = latestProgress.current;
+				desktop("progress", {
+					completed,
+					currentStatus,
+					rateLimitWaitSecs
+				}).catch(() => {});
+			};
+			const timer = setInterval(report, 1e4);
+			return () => clearInterval(timer);
+		}, [deliveryState]);
+		if (managerActive) {
+			const finished = deliveryState === "done";
+			const failed = !!error || deliveryState === "failed";
+			return o("aside", {
+				"aria-label": "会话簿同步",
+				style: {
+					position: "fixed",
+					bottom: 16,
+					right: 16,
+					zIndex: 2147483646,
+					padding: "10px 14px",
+					border: "1px solid #bbc9bd",
+					borderRadius: 8,
+					background: "#f7faf7",
+					color: "#203c2b",
+					font: "14px system-ui",
+					display: "flex",
+					alignItems: "center",
+					gap: 12
+				},
+				children: [o("span", {
+					role: "status",
+					children: failed ? error || "部分正文交付失败，可以回会话簿重试" : finished ? "同步完成，可以关闭此标签页" : deliveryState === "listing" ? "正在读取会话清单" : progress.currentStatus === "rate_limited" ? "正在按 Exporter 的速率限制等待" : "已读取正文 " + progress.completed + " / " + progress.total
+				}), o("button", {
+					type: "button",
+					className: "ce-button ce-button-neutral",
+					onClick: () => {
+						if (!finished && !failed) {
+							cancelExport();
+							desktop("error", { message: "已取消，已保存的正文可用于下次增量同步。" }).catch(() => {});
+						}
+						closeDesktopRequest();
+						onClose();
+					},
+					children: finished || failed ? "收起" : "取消同步"
+				})]
+			});
+		}
 		const probeLabel = probeStatus === "testing" ? "⏳ Testing…" : probeStatus === "ok" ? "✅ API ready" : probeStatus === "rate_limited" ? `🚫 Rate limited${probeRetryAfterSecs != null ? ` · wait ${probeRetryAfterSecs}s` : ""}` : probeStatus === "error" ? "⚠️ Error" : null;
 		return o(k$1, { children: [
 			o("div", {
@@ -14979,6 +15039,10 @@ SOFTWARE.
 	};
 	function ExportDialog({ format, open, onOpenChange }) {
 		const { t } = useTranslation();
+		if (managerActive) return open ? z(o(DialogContent, {
+			format,
+			onClose: () => onOpenChange(false)
+		}), document.body) : null;
 		const onChange = (value) => {
 			if (!value && exportingRef.current) return;
 			onOpenChange(value);
