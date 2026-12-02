@@ -3,7 +3,7 @@
 // @name:zh-CN               ChatGPT Exporter Personal
 // @name:zh-TW               ChatGPT Exporter Personal
 // @namespace          MatKave/chatgpt-exporter-personal-fork
-// @version            2.40.1.61
+// @version            2.40.1.62
 // @author             Personal Fork (MatKave/chatgpt-exporter-personal-fork)
 // @description        Upstream ChatGPT Exporter with optional Beijing timestamps and single-file Markdown image references
 // @description:zh-CN  基于官方版；保留北京时间、创建时间和 Markdown 单文件图片短引用等定制
@@ -28,9 +28,11 @@
 // @match              https://chatgpt.com/share/*/continue
 // @require            https://cdn.jsdelivr.net/npm/jszip@3.9.1/dist/jszip.min.js
 // @require            https://cdn.jsdelivr.net/npm/@zumer/snapdom@2.24.10/dist/snapdom.js
+// @connect            127.0.0.1
 // @grant              GM_deleteValue
 // @grant              GM_getValue
 // @grant              GM_setValue
+// @grant              GM_xmlhttpRequest
 // @grant              unsafeWindow
 // @run-at             document-end
 
@@ -452,7 +454,7 @@ SOFTWARE.
 			return full ? formatBeijingDateTime(date, hour12) : formatBeijingTime(date, hour12);
 		};
 	}
-	var require_sentinel_umd = __commonJSMin(((exports, module) => {
+	var import_sentinel_umd = __toESM(__commonJSMin(((exports, module) => {
 		(function(root, factory) {
 			if (typeof define === "function" && define.amd) define([], factory);
 			else if (typeof exports === "object") module.exports = factory();
@@ -514,8 +516,65 @@ SOFTWARE.
 				}
 			};
 		});
-	}));
-	var require_dist = __commonJSMin(((exports) => {
+	}))(), 1);
+	var _GM_deleteValue = (() => typeof GM_deleteValue != "undefined" ? GM_deleteValue : void 0)();
+	var _GM_getValue = (() => typeof GM_getValue != "undefined" ? GM_getValue : void 0)();
+	var _GM_setValue = (() => typeof GM_setValue != "undefined" ? GM_setValue : void 0)();
+	var _GM_xmlhttpRequest = (() => typeof GM_xmlhttpRequest != "undefined" ? GM_xmlhttpRequest : void 0)();
+	var _unsafeWindow = (() => typeof unsafeWindow != "undefined" ? unsafeWindow : void 0)();
+	var page = typeof location === "undefined" ? null : location;
+	var fragment = page?.hash?.match(/^#cm-export=([0-9a-f]{64})$/);
+	var managerTicket = page?.origin === "https://chatgpt.com" && page.pathname === "/" && page.search === "?conversation-manager=1" ? fragment?.[1] : void 0;
+	var localFormat = "Conversation Manager";
+	var managerActive = false;
+	var claimed = false;
+	async function desktop(action, payload) {
+		if (!managerTicket) throw new Error("没有本机同步任务");
+		return new Promise((resolve, reject) => {
+			_GM_xmlhttpRequest({
+				method: "POST",
+				url: "http://127.0.0.1:43129/exporter/" + action,
+				headers: {
+					"Content-Type": "application/json",
+					"X-CM-Ticket": managerTicket
+				},
+				data: JSON.stringify(payload),
+				anonymous: true,
+				timeout: 9e4,
+				onload(response) {
+					try {
+						const result = JSON.parse(response.responseText);
+						if (response.status !== 200) throw new Error(result.error || "会话簿未接受交付");
+						resolve(result);
+					} catch (error) {
+						reject(error);
+					}
+				},
+				onerror() {
+					reject(new Error("无法连接本机会话簿"));
+				},
+				ontimeout() {
+					reject(new Error("本机交付超时"));
+				}
+			});
+		});
+	}
+	async function claimDesktopRequest() {
+		if (!managerTicket || claimed) return false;
+		claimed = true;
+		try {
+			await desktop("hello", {});
+			managerActive = true;
+			return true;
+		} catch {
+			return false;
+		}
+	}
+	async function deliverRecords(_format, records) {
+		for (const record of records) await desktop("record", record);
+		return true;
+	}
+	var import_dist = __toESM(__commonJSMin(((exports) => {
 		var __assign = exports && exports.__assign || function() {
 			__assign = Object.assign || function(t) {
 				for (var s, i = 1, n = arguments.length; i < n; i++) {
@@ -592,9 +651,7 @@ SOFTWARE.
 		function notNullOrUndefined(v) {
 			return v !== void 0 && v !== null;
 		}
-	}));
-	var import_sentinel_umd = __toESM(require_sentinel_umd(), 1);
-	var import_dist = __toESM(require_dist(), 1);
+	}))(), 1);
 	function toUnixSeconds(value) {
 		if (value == null || value === "") return 0;
 		if (typeof value === "number" || /^\d+(?:\.\d+)?$/.test(value.trim())) {
@@ -639,10 +696,6 @@ SOFTWARE.
 	var KEY_EXPORTED_UPDATE_TIMES = "exporter:exported_update_times";
 	var KEY_EXPORTED_UPDATE_TIMES_BY_FORMAT = "exporter:exported_update_times_by_format";
 	var KEY_EXPORT_TO_FOLDER = "exporter:export_to_folder";
-	var _GM_deleteValue = (() => typeof GM_deleteValue != "undefined" ? GM_deleteValue : void 0)();
-	var _GM_getValue = (() => typeof GM_getValue != "undefined" ? GM_getValue : void 0)();
-	var _GM_setValue = (() => typeof GM_setValue != "undefined" ? GM_setValue : void 0)();
-	var _unsafeWindow = (() => typeof unsafeWindow != "undefined" ? unsafeWindow : void 0)();
 	function getBase64FromImg(el) {
 		const canvas = document.createElement("canvas");
 		canvas.width = el.naturalWidth;
@@ -9378,6 +9431,7 @@ SOFTWARE.
 		let cursor = 0;
 		while (true) try {
 			const result = project === null ? await fetchConversations(offset, limit) : await fetchProjectConversations(project, cursor, limit);
+			if (managerActive && (!Array.isArray(result.items) || result.has_missing_conversations || typeof result.total === "number" && result.items.length < limit && conversations.length + (result.items?.length ?? 0) < result.total)) throw new Error("Exporter returned an incomplete list");
 			if (!result.items) {
 				console.warn("fetchAllConversations received no items at offset:", offset);
 				break;
@@ -14207,9 +14261,16 @@ SOFTWARE.
 	};
 	var DialogContent = ({ format, onClose }) => {
 		const { t } = useTranslation();
-		const { enableMeta, exportMetaList, exportAllLimit, imageMode } = useSettingContext();
+		const { enableMeta, exportMetaList, exportAllLimit: normalLimit, imageMode } = useSettingContext();
+		const exportAllLimit = managerActive ? 2e4 : normalLimit;
+		const startDelivery = _$1(false);
 		const metaList = F$1(() => enableMeta ? exportMetaList : [], [enableMeta, exportMetaList]);
 		const exportAllOptions = F$1(() => [
+			...managerActive ? [{
+				label: localFormat,
+				callback: deliverRecords,
+				folder: false
+			}] : [],
 			{
 				label: "Markdown",
 				callback: exportAllToMarkdown,
@@ -14319,7 +14380,7 @@ SOFTWARE.
 								conversation
 							});
 						}
-						return exportType === "JSON" || exportType === "TavernAI JSONL (ZIP)" || imageMode === "omit" && (exportType === "Markdown" || exportType === "JSON (ZIP)") ? conversation : withImageAssets(conversation);
+						return exportType === "Conversation Manager" || exportType === "JSON" || exportType === "TavernAI JSONL (ZIP)" || imageMode === "omit" && (exportType === "Markdown" || exportType === "JSON (ZIP)") ? conversation : withImageAssets(conversation);
 					}
 				});
 			});
@@ -14375,11 +14436,12 @@ SOFTWARE.
 			try {
 				await callback(fileNameFormat, conversations, metaList, selectedProject?.display.name, partIndex, totalParts, target);
 			} catch (err) {
+				if (exportType === "Conversation Manager") desktop("error", { message: "正文交付中断，可重新同步并续传。" }).catch(() => {});
 				console.error("Export failed:", err);
 				alert(t("Export Failed", { error: err instanceof Error ? err.message : String(err) }));
 				return false;
 			}
-			markExported(exportType, conversations);
+			if (exportType !== "Conversation Manager") markExported(exportType, conversations);
 			return true;
 		}, [
 			exportAllOptions,
@@ -14415,6 +14477,7 @@ SOFTWARE.
 					setProcessing(false);
 					const skipped = skippedRef.current;
 					if (skipped.length > 0) {
+						if (managerActive) desktop("error", { message: "Exporter 跳过部分正文，可重新同步并续传。" }).catch(() => {});
 						const shown = skipped.slice(0, MAX_SKIPPED_SHOWN).map((name) => `- ${name}`);
 						if (skipped.length > MAX_SKIPPED_SHOWN) shown.push("- …");
 						alert(`${t("Export Skipped Message", { n: skipped.length })}\n\n${shown.join("\n")}`);
@@ -14587,6 +14650,17 @@ SOFTWARE.
 			exportingRef.current = processing;
 		}, [processing]);
 		p(() => {
+			if (startDelivery.current && selected.length > 0 && exportType === "Conversation Manager" && !processing) {
+				startDelivery.current = false;
+				exportAllFromApi();
+			}
+		}, [
+			selected,
+			exportType,
+			processing,
+			exportAllFromApi
+		]);
+		p(() => {
 			setProjectsLoading(true);
 			fetchProjects().then(setProjects).catch((err) => console.error("Error fetching projects:", err)).finally(() => setProjectsLoading(false));
 		}, []);
@@ -14598,11 +14672,11 @@ SOFTWARE.
 			const loadHiddenProjectConversations = async (mainIds) => {
 				const projects = await fetchProjects();
 				if (!alive()) return;
-				await fetchHiddenProjectConversations(projects, (id) => mainIds.has(id), exportAllLimit, (batch) => {
+				return await fetchHiddenProjectConversations(projects, (id) => mainIds.has(id), exportAllLimit, (batch) => {
 					if (alive()) setHiddenConversations((prev) => [...prev, ...batch]);
 				});
 			};
-			const cache = selectedProjectId === null && listCache?.limit === exportAllLimit ? listCache : null;
+			const cache = !managerActive && selectedProjectId === null && listCache?.limit === exportAllLimit ? listCache : null;
 			if (cache) {
 				setApiConversations(cache.items);
 				setHasMore(cache.hasMore);
@@ -14643,6 +14717,7 @@ SOFTWARE.
 				if (alive()) setHasMore(hasMore);
 			}, (error) => {
 				loadFailed = true;
+				if (managerActive) desktop("error", { message: "Exporter 未能读完列表，保留上次索引。" }).catch(() => {});
 				if (alive()) setError(describeListLoadError(error));
 			}).then(async (items) => {
 				if (selectedProjectId === null && items.length > 0 && !loadFailed) listCache = {
@@ -14651,9 +14726,34 @@ SOFTWARE.
 					hasMore: loadedHasMore,
 					total: null
 				};
-				if (selectedProjectId === null && !loadFailed && alive()) await loadHiddenProjectConversations(new Set(items.map((c) => c.id)));
+				if (selectedProjectId === null && !loadFailed && alive()) {
+					const extra = await loadHiddenProjectConversations(new Set(items.map((c) => c.id)));
+					if (managerActive && alive() && extra) {
+						if (loadedHasMore || extra.length >= exportAllLimit) throw new Error("原生清单达到容量上限，保留上次索引");
+						const visible = [...new Map([...items, ...extra].map((row) => [row.id, row])).values()];
+						const { wanted } = await desktop("catalog", { rows: visible.map(({ id, title, create_time, update_time, ...flags }) => ({
+							id,
+							title,
+							create_time,
+							update_time,
+							is_archived: Reflect.get(flags, "is_archived"),
+							is_deleted: Reflect.get(flags, "is_deleted"),
+							is_visible: Reflect.get(flags, "is_visible"),
+							status: Reflect.get(flags, "status"),
+							deleted_at: Reflect.get(flags, "deleted_at"),
+							is_temporary_chat: flags.is_temporary_chat
+						})) });
+						if (wanted.length && alive()) {
+							const ids = new Set(wanted);
+							startDelivery.current = true;
+							setExportType(localFormat);
+							setSelected(visible.filter((row) => ids.has(row.id)));
+						}
+					}
+				}
 			}).catch((err) => {
 				if (!alive()) return;
+				if (managerActive) desktop("error", { message: "清单读取或本地交付失败，请查看 Exporter 窗口。" }).catch(() => {});
 				console.error("Error fetching conversations:", err);
 				setError(describeListLoadError(err));
 			}).finally(() => {
@@ -15605,6 +15705,11 @@ SOFTWARE.
 		const [open, setOpen] = h(false);
 		const [jsonOpen, setJsonOpen] = h(false);
 		const [exportOpen, setExportOpen] = h(false);
+		p(() => {
+			claimDesktopRequest().then((ok) => {
+				if (ok) setExportOpen(true);
+			});
+		}, []);
 		const [settingOpen, setSettingOpen] = h(false);
 		const { format, enableTimestamp, timeStamp24H, enableMeta, exportMetaList } = useSettingContext();
 		p(() => {
