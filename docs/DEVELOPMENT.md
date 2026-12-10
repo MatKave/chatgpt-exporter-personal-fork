@@ -66,7 +66,7 @@ Public repository builds include `@updateURL` and `@downloadURL` for the raw use
 
 ## Local builds
 
-For Windows, run `Build.cmd`. The PowerShell runner reuses an existing upstream checkout and checks for partial patches before continuing. Unlike CI, it does **not** update an existing upstream checkout automatically. For a clean upstream sync, use the GitHub workflow or start with a clean upstream checkout.
+On Windows, run `Build.cmd`. The first run clones the official upstream. Later runs use the cached `origin/master` commit, or fetch the latest master with `Build.cmd -Refresh`. Each run logs the commit SHA and extracts its committed source into a fresh temporary directory. It applies every current patch there, runs the locked build, typecheck and tests, then replaces the local userscript after the syntax check. The upstream working tree can contain edits from an earlier build.
 
 Linux/macOS development can use a fresh checkout of upstream:
 

@@ -1,14 +1,15 @@
 # ChatGPT Exporter Personal local build (PowerShell 5.1+).
-# This file does NOT delete, overwrite or reset the upstream directory.
+param([switch]$Refresh)
 $ErrorActionPreference = 'Stop'
 # Resolve all paths relative to the checked-out project.
 $RunnerDir = $PSScriptRoot
 $ProjectRoot = $PSScriptRoot
-$Required = @('patches\apply.py','patches\finalize.py','patches\beijing.ts','patches\mdReferences.ts','tests\features.test.mjs')
+$Required = @('patches\apply.py','patches\finalize.py','patches\beijing.ts','patches\creation.ts','patches\mdReferences.ts','patches\manager.ts','tests\manager-dialog.test.tsx','tests\features.test.mjs','LICENSE')
 $Missing = @($Required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $ProjectRoot $_)) })
 Set-Location -LiteralPath $ProjectRoot
 $LogFile = Join-Path $ProjectRoot 'build.log'
 $Step = 'initialize'
+$Stage = $null
 [System.IO.File]::WriteAllText($LogFile, "ChatGPT Exporter Personal build`r`n", (New-Object System.Text.UTF8Encoding($false)))
 
 function Log([string]$Message) {
@@ -70,32 +71,39 @@ try {
     Log ('Accepted Node version: ' + $NodeVersionText)
 
     $Step = 'official source check'
-    Log '[1/6] Checking official source...'
-    $Upstream = Join-Path $ProjectRoot 'upstream'
-    if (-not (Test-Path -LiteralPath $Upstream)) {
+    Log '[1/6] Selecting a committed official master snapshot...'
+    $Cache = Join-Path $ProjectRoot 'upstream'
+    $Official = 'https://github.com/pionxzh/chatgpt-exporter.git'
+    if (-not (Test-Path -LiteralPath $Cache)) {
         Log 'No upstream directory found; downloading official source into this folder.'
-        Run 'git' @('clone', '--depth', '1', 'https://github.com/pionxzh/chatgpt-exporter.git', 'upstream')
+        Run 'git' @('clone', '--depth', '1', '--branch', 'master', $Official, $Cache)
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $Upstream 'src/exporter/markdown.ts')) -or
-        -not (Test-Path -LiteralPath (Join-Path $Upstream 'package.json'))) {
-        Fail 'upstream exists but is incomplete. Keep it and send build.log; do not delete it yet.'
+    if (-not (Test-Path -LiteralPath (Join-Path $Cache '.git'))) {
+        Fail 'upstream must be the official Git checkout. Keep this directory and run Build.cmd from a separate project copy.'
     }
+    $Origin = & git -C $Cache remote get-url origin
+    if ($LASTEXITCODE -ne 0 -or $Origin -notmatch '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)pionxzh/chatgpt-exporter(?:\.git)?/?$') {
+        Fail 'The upstream checkout has an unexpected origin. Use a copy cloned from pionxzh/chatgpt-exporter.'
+    }
+    if ($Refresh) {
+        Run 'git' @('-C', $Cache, 'fetch', '--depth', '1', '--no-tags', $Official, '+refs/heads/master:refs/remotes/origin/master')
+    }
+    $Revision = & git -C $Cache rev-parse --verify 'refs/remotes/origin/master^{commit}'
+    if ($LASTEXITCODE -ne 0 -or $Revision -notmatch '^[a-f0-9]{40,64}$') {
+        Fail 'No committed upstream master snapshot is available. Run Build.cmd -Refresh.'
+    }
+    Log ('Source commit: ' + $Revision)
+    $Stage = Join-Path $ProjectRoot ('.local-build-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $Stage -ErrorAction Stop | Out-Null
+    $Upstream = Join-Path $Stage 'source'
+    $SourceZip = Join-Path $Stage 'source.zip'
+    Run 'git' @('-C', $Cache, 'archive', '--format=zip', ('--output=' + $SourceZip), $Revision)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($SourceZip, $Upstream)
 
     $Step = 'personal source patch'
-    Log '[2/6] Checking personal patches...'
-    $BeijingPath = Join-Path $Upstream 'src/personal/beijing.ts'
-    $ReferencePath = Join-Path $Upstream 'src/personal/mdReferences.ts'
-    $Pkg = Get-Content -Raw -LiteralPath (Join-Path $Upstream 'package.json') -Encoding UTF8 | ConvertFrom-Json
-    $Patched = ($Pkg.title -eq 'ChatGPT Exporter Personal')
-    if ($Patched -and (Test-Path -LiteralPath $BeijingPath) -and (Test-Path -LiteralPath $ReferencePath)) {
-        Log 'Personal patches found. Reusing existing patched source.'
-    }
-    elseif (-not $Patched -and -not (Test-Path -LiteralPath $BeijingPath) -and -not (Test-Path -LiteralPath $ReferencePath)) {
-        Run 'python' @('patches/apply.py', 'upstream')
-    }
-    else {
-        Fail 'Partial or inconsistent patch detected. Do not re-patch; send build.log for recovery.'
-    }
+    Log '[2/6] Applying every fail-closed patch to the clean snapshot...'
+    Run 'python' @('patches/apply.py', $Upstream)
 
     $Step = 'dependency installation'
     Log '[3/6] Installing project dependencies...'
@@ -117,11 +125,18 @@ try {
     Log '[6/6] Checking personal functions and creating userscript...'
     Run 'node' @('--experimental-strip-types', 'tests/features.test.mjs')
     $Step = 'userscript finalize'
-    Run 'python' @('patches/finalize.py', 'upstream/dist/chatgpt.user.js', 'dist/ChatGPT_Exporter_Personal.user.js', '--revision', '1')
+    $Candidate = Join-Path $Stage 'ChatGPT_Exporter_Personal.user.js'
+    Run 'python' @('patches/finalize.py', (Join-Path $Upstream 'dist/chatgpt.user.js'), $Candidate, '--revision', '1')
     $Step = 'JavaScript syntax check'
-    Run 'node' @('--check', 'dist/ChatGPT_Exporter_Personal.user.js')
-    if (-not (Test-Path -LiteralPath (Join-Path $ProjectRoot 'dist/ChatGPT_Exporter_Personal.user.js'))) {
-        Fail 'Build finished but the output .user.js file is missing.'
+    Run 'node' @('--check', $Candidate)
+    $Step = 'publish local build'
+    $DestDir = Join-Path $ProjectRoot 'dist'
+    [IO.Directory]::CreateDirectory($DestDir) | Out-Null
+    $Dest = Join-Path $DestDir 'ChatGPT_Exporter_Personal.user.js'
+    if ([IO.File]::Exists($Dest)) {
+        [IO.File]::Replace($Candidate, $Dest, (Join-Path $Stage 'previous.user.js'))
+    } else {
+        [IO.File]::Move($Candidate, $Dest)
     }
     Log 'SUCCESS: dist/ChatGPT_Exporter_Personal.user.js'
     Log 'Note: GitHub auto-update requires a published repo URL; not configured for local build.'
@@ -132,4 +147,15 @@ catch {
     Log $_.Exception.Message
     Log 'Keep upstream intact. Please share the end of build.log.'
     exit 1
+}
+finally {
+    if ($Stage -and (Test-Path -LiteralPath $Stage)) {
+        $Entry = Get-Item -LiteralPath $Stage -Force
+        if ($Entry.Parent.FullName -eq [IO.Path]::GetFullPath($ProjectRoot) -and
+            $Entry.Name -match '^\.local-build-[a-f0-9]{32}$' -and
+            -not ($Entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            try { Remove-Item -LiteralPath $Entry.FullName -Recurse -Force -ErrorAction Stop }
+            catch { Log ('Build scratch retained at ' + $Entry.FullName + ' (' + $_.Exception.Message + ')') }
+        }
+    }
 }
