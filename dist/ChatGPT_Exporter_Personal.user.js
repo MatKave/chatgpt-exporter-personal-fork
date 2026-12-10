@@ -3,7 +3,7 @@
 // @name:zh-CN               ChatGPT Exporter Personal
 // @name:zh-TW               ChatGPT Exporter Personal
 // @namespace          MatKave/chatgpt-exporter-personal-fork
-// @version            2.42.1.71
+// @version            2.42.1.72
 // @author             Personal Fork (MatKave/chatgpt-exporter-personal-fork)
 // @description        Upstream ChatGPT Exporter with optional Beijing timestamps and single-file Markdown image references
 // @description:zh-CN  基于官方版；保留北京时间、创建时间和 Markdown 单文件图片短引用等定制
@@ -575,11 +575,33 @@ SOFTWARE.
 			return false;
 		}
 	}
-	async function deliverRecords(_format, records) {
-		for (const record of records) await desktop("record", record);
+	function createRecordDelivery(send) {
+		const acknowledged = new Set();
+		async function save(record) {
+			if (acknowledged.has(record.id)) return;
+			await send(record);
+			acknowledged.add(record.id);
+		}
+		async function batch(_format, records) {
+			const result = {
+				succeeded: [],
+				failed: []
+			};
+			for (const record of records) try {
+				await save(record);
+				result.succeeded.push(record);
+			} catch (error) {
+				result.failed.push({
+					id: record.id,
+					title: record.title || record.id,
+					reason: String(error)
+				});
+			}
+			return result;
+		}
 		return {
-			succeeded: records,
-			failed: []
+			save,
+			batch
 		};
 	}
 	function closeDesktopRequest() {
@@ -9587,7 +9609,7 @@ SOFTWARE.
 		onHasMore?.(result.length >= maxConversations);
 		return result;
 	}
-	async function fetchHiddenProjectConversations(projects, inMainList, maxConversations, onBatch) {
+	async function fetchHiddenProjectConversations(projects, inMainList, maxConversations, onBatch, observeProjectPage) {
 		const found = [];
 		for (const project of projects) {
 			let cursor = 0;
@@ -9595,6 +9617,7 @@ SOFTWARE.
 			while (found.length < maxConversations) {
 				const page = await fetchProjectConversations(project.id, cursor, 50);
 				const items = page.items ?? [];
+				observeProjectPage?.(project.id, items);
 				const missing = items.filter((c) => !inMainList(c.id));
 				if (firstPage && items.length > 0 && missing.length === 0) break;
 				firstPage = false;
@@ -15307,13 +15330,14 @@ SOFTWARE.
 		const { t } = useTranslation();
 		const { enableMeta, exportMetaList, exportAllLimit: normalLimit, imageMode } = useSettingContext();
 		const exportAllLimit = managerActive ? 2e4 : normalLimit;
+		const managerDelivery = F$1(() => createRecordDelivery((record) => desktop("record", record)), []);
 		const startDelivery = _$1(false);
 		const [deliveryState, setDeliveryState] = h("listing");
 		const metaList = F$1(() => enableMeta ? exportMetaList : [], [enableMeta, exportMetaList]);
 		const exportAllOptions = F$1(() => [
 			...managerActive ? [{
 				label: localFormat,
-				callback: deliverRecords,
+				callback: managerDelivery.batch,
 				folder: false
 			}] : [],
 			{
@@ -15431,6 +15455,11 @@ SOFTWARE.
 								updateTime: update_time,
 								conversation
 							});
+						}
+						if (managerActive && exportType === "Conversation Manager") try {
+							await managerDelivery.save(conversation);
+						} catch {
+							console.warn("[Exporter] Local delivery unconfirmed; retrying at the end of this batch.");
 						}
 						return exportType === "Conversation Manager" || exportType === "JSON" || exportType === "TavernAI JSONL (ZIP)" || imageMode === "omit" && (exportType === "Markdown" || exportType === "JSON (ZIP)") ? conversation : withImageAssets(conversation);
 					}
@@ -15808,12 +15837,35 @@ SOFTWARE.
 			const alive = () => gen === fetchGenRef.current;
 			setSelected([]);
 			setHiddenConversations([]);
+			const projectNames = new Map();
+			const pageMembership = new Map();
+			const observeProjectPage = (projectId, items) => {
+				if (!projectNames.has(projectId)) return;
+				for (const item of items) {
+					const ids = pageMembership.get(item.id) ?? new Set();
+					ids.add(projectId);
+					pageMembership.set(item.id, ids);
+				}
+			};
+			const projectFields = (id, candidates) => {
+				const ids = new Set(pageMembership.get(id));
+				for (const value of candidates) if (typeof value === "string" && projectNames.has(value)) ids.add(value);
+				if (ids.size !== 1) return {};
+				const [projectId] = ids;
+				return {
+					project_id: projectId,
+					project_name: projectNames.get(projectId)
+				};
+			};
 			const loadHiddenProjectConversations = async (mainIds) => {
 				const projects = await fetchProjects();
 				if (!alive()) return;
+				if (managerActive) {
+					for (const project of projects) if (typeof project.id === "string" && project.display?.name?.trim()) projectNames.set(project.id, project.display.name.trim());
+				}
 				return await fetchHiddenProjectConversations(projects, (id) => mainIds.has(id), exportAllLimit, (batch) => {
 					if (alive()) setHiddenConversations((prev) => [...prev, ...batch]);
-				});
+				}, managerActive ? observeProjectPage : void 0);
 			};
 			const cache = !managerActive && selectedProjectId === null && listCache?.limit === exportAllLimit ? listCache : null;
 			if (cache) {
@@ -15875,7 +15927,7 @@ SOFTWARE.
 							title,
 							create_time,
 							update_time,
-							project_id: Reflect.get(flags, "gizmo_id") ?? Reflect.get(flags, "project_id"),
+							...projectFields(id, [flags.gizmo_id, Reflect.get(flags, "project_id")]),
 							is_archived: Reflect.get(flags, "is_archived"),
 							is_deleted: Reflect.get(flags, "is_deleted"),
 							is_visible: Reflect.get(flags, "is_visible"),
@@ -15885,10 +15937,10 @@ SOFTWARE.
 						})) });
 						if (alive()) setDeliveryState(wanted.length ? "exporting" : "done");
 						if (wanted.length && alive()) {
-							const ids = new Set(wanted);
+							const byId = new Map(visible.map((row) => [row.id, row]));
 							startDelivery.current = true;
 							setExportType(localFormat);
-							setSelected(visible.filter((row) => ids.has(row.id)));
+							setSelected([...new Set(wanted)].flatMap((id) => byId.get(id) ?? []));
 						}
 					}
 				}
@@ -15981,7 +16033,7 @@ SOFTWARE.
 				},
 				children: [o("span", {
 					role: "status",
-					children: failed ? error || "部分正文交付失败，可以回会话簿重试" : finished ? "同步完成，可以关闭此标签页" : deliveryState === "listing" ? "正在读取会话清单" : progress.currentStatus === "rate_limited" ? "正在按 Exporter 的速率限制等待" : "已读取正文 " + progress.completed + " / " + progress.total
+					children: failed ? error || "部分正文交付失败，可以回会话簿重试" : finished ? "同步完成，可以关闭此标签页" : deliveryState === "listing" ? "正在读取会话清单" : progress.currentStatus === "rate_limited" ? "正在按 Exporter 的速率限制等待" + (progress.rateLimitWaitSecs == null ? "" : "（" + progress.rateLimitWaitSecs + " 秒）") : "已读取正文 " + progress.completed + " / " + progress.total
 				}), o("button", {
 					type: "button",
 					className: "ce-button ce-button-neutral",
