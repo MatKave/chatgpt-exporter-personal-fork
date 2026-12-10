@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed source patcher for pionxzh/chatgpt-exporter 2.37.x.
+"""Fail-closed source patcher for pionxzh/chatgpt-exporter (clean checkout).
 Runs against a clean checkout of upstream (not a prebuilt old userscript).
 """
 from pathlib import Path
@@ -56,17 +56,11 @@ export function timestamp() {
 ])
 edit('src/utils/download.ts', [
 ("import { dateStr, timestamp, unixTimestampToISOString } from './utils'", "import { dateStr, timestamp } from './utils'\nimport { formatBeijingFileTime } from '../personal/beijing'\nimport { toUnixSeconds } from '../personal/creation'"),
-("const _createTime = unixTimestampToISOString(createTime)\n    const _updateTime = unixTimestampToISOString(updateTime)", "const _createTime = toUnixSeconds(createTime) ? formatBeijingFileTime(new Date(toUnixSeconds(createTime) * 1000)) : 'unknown-time'\n    const _updateTime = toUnixSeconds(updateTime) ? formatBeijingFileTime(new Date(toUnixSeconds(updateTime) * 1000)) : 'unknown-time'"),
+("const _createTime = unixTimestampToISOString(createTime).replace(/:/g, '-')\n    const _updateTime = unixTimestampToISOString(updateTime).replace(/:/g, '-')", "const _createTime = toUnixSeconds(createTime) ? formatBeijingFileTime(new Date(toUnixSeconds(createTime) * 1000)) : 'unknown-time'\n    const _updateTime = toUnixSeconds(updateTime) ? formatBeijingFileTime(new Date(toUnixSeconds(updateTime) * 1000)) : 'unknown-time'"),
 ("createTime = Math.floor(Date.now() / 1000),\n    updateTime = Math.floor(Date.now() / 1000),", "createTime = 0,\n    updateTime = 0,"),
 
-("""const blob = content instanceof Blob ? content : new Blob([content], { type })""", """const blob = content instanceof Blob ? content : new Blob([typeof content === 'string' && /^text\/(?:plain|html|markdown)(?:;|$)/i.test(type) ? '\\uFEFF' : '', content], { type })"""),
-("""a.download = filename\n    document.body.appendChild(a)\n    a.click()\n    document.body.removeChild(a)\n    setTimeout""", """a.download = sanitize(filename, { replacement: '-' })\n    document.body.appendChild(a)\n    a.click()\n    document.body.removeChild(a)\n    setTimeout"""),
-("""    return format
-        .replace('{title}', _title)""", """    return sanitize(format
-        .replace('{title}', _title)"""),
-("""        .concat(`.${ext}`)
-}""", """        .concat(`.${ext}`), { replacement: '-' })
-}""")
+("""const blob = content instanceof Blob ? content : new Blob([content], { type })""", """const blob = content instanceof Blob ? content : new Blob([typeof content === 'string' && /^text\\/(?:plain|html|markdown)(?:;|$)/i.test(type) ? '\\uFEFF' : '', content], { type })"""),
+("a.download = filename\n    document.body.appendChild(a)\n    a.click()\n    document.body.removeChild(a)\n    setTimeout", "a.download = sanitizeFileName(filename) || 'Untitled'\n    document.body.appendChild(a)\n    a.click()\n    document.body.removeChild(a)\n    setTimeout"),
 ])
 # Keep metadata timezone-aware ISO 8601, not the filename-safe representation.
 edit('src/exporter/meta.ts', [
@@ -90,8 +84,8 @@ edit('src/exporter/json.ts', [
         chatId,
     })""", """        title: rawConversation.title || 'ChatGPT Conversation',
         chatId,
-        createTime: rawConversation.create_time,
-        updateTime: rawConversation.update_time,
+        createTime: conversationCreateTime(rawConversation),
+        updateTime: conversationUpdateTime(rawConversation),
     })"""),
     ("""getFileNameWithFormat(`${fileNameFormat}.tavern`, 'jsonl', { title: conversation.title, chatId })""",
      """getFileNameWithFormat(`${fileNameFormat}.tavern`, 'jsonl', { title: conversation.title, chatId, createTime: conversation.createTime, updateTime: conversation.updateTime })"""),
@@ -101,13 +95,13 @@ edit('src/exporter/json.ts', [
 
 # Use real conversation times for JSON-like single and batch exports.
 edit('src/exporter/json.ts', [
-    ("import JSZip from 'jszip'", "import JSZip from 'jszip'\nimport { conversationCreateTime, conversationUpdateTime } from '../personal/creation'"),
-    ("createTime: rawConversation.create_time,\n            updateTime: rawConversation.update_time,", "createTime: conversationCreateTime(rawConversation),\n            updateTime: conversationUpdateTime(rawConversation),"),
+    ("import { runBatchExport } from '../utils/exportTarget'", "import { runBatchExport } from '../utils/exportTarget'\nimport { conversationCreateTime, conversationUpdateTime } from '../personal/creation'"),
+    ("createTime: prepared.create_time,\n                updateTime: prepared.update_time,", "createTime: conversationCreateTime(prepared),\n                updateTime: conversationUpdateTime(prepared),"),
 ])
 
 # PNG capture needs the conversation creation time too, not the screenshot time.
 edit('src/exporter/image.ts', [
-    ("import JSZip from 'jszip'", "import JSZip from 'jszip'\nimport { fetchConversation, getCurrentChatId } from '../api'\nimport { conversationCreateTime, conversationUpdateTime } from '../personal/creation'"),
+    ("import { createZip, getSnapdom } from '../utils/libraries'", "import { createZip, getSnapdom } from '../utils/libraries'\nimport { fetchConversation, getCurrentChatId } from '../api'\nimport { conversationCreateTime, conversationUpdateTime } from '../personal/creation'"),
     ("const chatId = getChatIdFromUrl() || undefined\n    const fileName = getFileNameWithFormat(fileNameFormat, 'png', { chatId })", """const chatId = getChatIdFromUrl() || ''
     let fileInfo = { chatId, title: document.title, createTime: 0, updateTime: 0 }
     try {
@@ -129,7 +123,7 @@ edit('src/exporter/image.ts', [
 ])
 
 edit('src/ui/SettingDialog.tsx', [
-    ("import sanitize from 'sanitize-filename'", "import sanitize from 'sanitize-filename'\nimport { useEffect, useState } from 'preact/hooks'\nimport { fetchConversation, getCurrentChatId } from '../api'\nimport { conversationCreateTime, conversationUpdateTime } from '../personal/creation'"),
+    ("import { sanitizeTitle } from '../utils/filename'", "import { sanitizeTitle } from '../utils/filename'\nimport { useEffect, useState } from 'preact/hooks'\nimport { fetchConversation, getCurrentChatId } from '../api'\nimport { conversationCreateTime, conversationUpdateTime } from '../personal/creation'"),
     ("import type { ImageMode } from './SettingContext'", "import { defaultFormat } from './SettingContext'\nimport type { ImageMode } from './SettingContext'"),
     ("import { timestamp as _timestamp, dateStr, unixTimestampToISOString } from '../utils/utils'", "import { timestamp as _timestamp, dateStr } from '../utils/utils'\nimport { formatBeijingAttribute } from '../personal/beijing'"),
     ("""    const now = Date.now() / 1000
@@ -178,12 +172,7 @@ edit('src/ui/SettingDialog.tsx', [
 ])
 patch('src/ui/SettingDialog.tsx', '<option value="embed">{t(\'Images Embed\')}</option>', '<option value="reference">单文件 Markdown（图片短引用，推荐）</option>\n                                    <option value="embed">{t(\'Images Embed\')}</option>')
 edit('src/exporter/markdown.ts',[
-("import JSZip from 'jszip'", "import JSZip from 'jszip'\nimport { formatBeijingAttribute, formatBeijingDateTime, getTimestampDisplayFormatter } from '../personal/beijing'\nimport { compactImageReferences } from '../personal/mdReferences'"),
-("""const markdown = standardizeLineBreaks(conversationToMarkdown(conversation, metaList, imageMode))""", """const exportedMarkdown = standardizeLineBreaks(conversationToMarkdown(conversation, metaList, imageMode))
-    const markdown = imageMode === 'reference' ? compactImageReferences(exportedMarkdown) : exportedMarkdown"""),
-("""const content = conversationToMarkdown(conversation, metaList, imageMode)
-        zip.file(fileName, content)""", """const content = conversationToMarkdown(conversation, metaList, imageMode)
-        zip.file(fileName, imageMode === 'reference' ? compactImageReferences(content) : content)"""),
+("import { runBatchExport } from '../utils/exportTarget'", "import { runBatchExport } from '../utils/exportTarget'\nimport { formatBeijingAttribute, formatBeijingDateTime, getTimestampDisplayFormatter } from '../personal/beijing'\nimport { compactImageReferences } from '../personal/mdReferences'"),
 ("""const content = conversationNodes.map(({ message, thinking }) => {""", """const formatTimestampDisplay = getTimestampDisplayFormatter(!timeStamp24H)
     const content = conversationNodes.map(({ message, thinking }) => {"""),
 ("""const conversationTime = date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: !timeStamp24H })
@@ -192,8 +181,9 @@ edit('src/exporter/markdown.ts',[
 ("""const markdown = `${frontMatter}# ${title}\\n\\n${content}`""", """const created = conversation.createTime ? `Created at ${formatBeijingDateTime(new Date(conversation.createTime * 1000))}\\n\\n` : ''
     const markdown = `${frontMatter}# ${title}\\n\\n${created}${content}`""")
 ])
+patch('src/exporter/markdown.ts', '    return markdown\n}', "    return imageMode === 'reference' ? compactImageReferences(markdown) : markdown\n}")
 edit('src/exporter/html.ts',[
-("import JSZip from 'jszip'", "import JSZip from 'jszip'\nimport { formatBeijingAttribute, formatBeijingDateTime, getTimestampDisplayFormatter } from '../personal/beijing'"),
+("import { runBatchExport } from '../utils/exportTarget'", "import { runBatchExport } from '../utils/exportTarget'\nimport { formatBeijingAttribute, formatBeijingDateTime, getTimestampDisplayFormatter } from '../personal/beijing'"),
 ("""const conversationHtml = conversationNodes.map(({ message, thinking }) => {""", """const formatTimestampDisplay = getTimestampDisplayFormatter(!timeStamp24H)
     const conversationHtml = conversationNodes.map(({ message, thinking }) => {"""),
 ("""conversationTime = date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: !timeStamp24H })
@@ -258,6 +248,9 @@ edit('tests/prompt-headings.test.ts', [
             '# How do I export a chat?',"""),
 ])
 
+patch('tests/filename-and-batch-export.test.ts',
+      "expect(name).toBe('Title-2023-11-14T22-13-20.000Z-chat123456.json')",
+      "expect(name).toBe('Title-2023-11-15_06-13-20-chat123456.json')")
 edit('tests/meta.test.ts', [
     ("create_time: '1970-01-01T00:00:01.000Z',", "create_time: '1970-01-01T08:00:01+08:00',"),
     (r"expect(variables.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}$/)",
@@ -359,9 +352,13 @@ edit('src/ui/ExportDialog.tsx', [
     const startDelivery = useRef(false)"""),
     ("{ label: 'Markdown', callback: exportAllToMarkdown, folder: true },","...(managerActive ? [{ label: localFormat, callback: deliverRecords, folder: false }] : []),\n        { label: 'Markdown', callback: exportAllToMarkdown, folder: true },"),
     ("const skipImages = exportType === 'JSON'","const skipImages = exportType === localFormat || exportType === 'JSON'"),
-    ("markExported(exportType, conversations)", "if (exportType !== localFormat) markExported(exportType, conversations)"),
-    ("console.error('Export failed:', err)", "if (exportType === localFormat) void desktop('error', { message: '正文交付中断，可重新同步并续传。' }).catch(() => {})\n            console.error('Export failed:', err)"),
-    ("if (skipped.length > 0) {", "if (skipped.length > 0) {\n                    if (managerActive) void desktop('error', { message: 'Exporter 跳过部分正文，可重新同步并续传。' }).catch(() => {})"),
+    ("if (result.succeeded.length > 0) {", "if (exportType !== localFormat && result.succeeded.length > 0) {"),
+    ("        setExportReport(report)", """        if (exportType === localFormat) {
+            const failed = report.cancelled || !!report.abortedReason || report.failed.length > 0 || report.succeeded !== report.total
+            setDeliveryState(failed ? 'failed' : 'done')
+            if (failed) void desktop('error', { message: '正文交付中断，已保存的正文可用于下次增量同步。' }).catch(() => {})
+        }
+        setExportReport(report)"""),
     ("    // Fetch projects on mount","""    useEffect(() => {
         if (startDelivery.current && selected.length > 0 && exportType === localFormat && !processing) {
             startDelivery.current = false
@@ -378,7 +375,7 @@ edit('src/ui/ExportDialog.tsx', [
                         const visible = [...new Map([...items, ...extra].map(row => [row.id, row])).values()]
                         const rows = visible.map(({ id, title, create_time, update_time, ...flags }) => ({
                             id, title, create_time, update_time,
-                            is_archived: Reflect.get(flags, 'is_archived'), is_deleted: Reflect.get(flags, 'is_deleted'),
+                            project_id: Reflect.get(flags, 'gizmo_id') ?? Reflect.get(flags, 'project_id'),\n                            is_archived: Reflect.get(flags, 'is_archived'), is_deleted: Reflect.get(flags, 'is_deleted'),
                             is_visible: Reflect.get(flags, 'is_visible'), status: Reflect.get(flags, 'status'),
                             deleted_at: Reflect.get(flags, 'deleted_at'), is_temporary_chat: flags.is_temporary_chat,
                         }))
@@ -414,10 +411,6 @@ import { managerActive, closeDesktopRequest, desktop,"""),
     const [deliveryState, setDeliveryState] = useState<'listing' | 'exporting' | 'done' | 'failed'>('listing')"""),
     ("                        if (wanted.length && alive()) {", """                        if (alive()) setDeliveryState(wanted.length ? 'exporting' : 'done')
                         if (wanted.length && alive()) {"""),
-    ("                const skipped = skippedRef.current", """                const skipped = skippedRef.current
-                if (managerActive) setDeliveryState(skipped.length ? 'failed' : 'done')"""),
-    ("            if (exportType === localFormat) void desktop", """            if (exportType === localFormat) setDeliveryState('failed')
-            if (exportType === localFormat) void desktop"""),
     ("    const probeLabel = probeStatus", """    const latestProgress = useRef(progress)
     latestProgress.current = progress
     useEffect(() => {

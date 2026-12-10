@@ -7,7 +7,7 @@ const { catalog, record, full, detail } = vi.hoisted(() => {
     const rows = ['existing', 'changed'].map(id => ({ id, title: id, create_time: 1, update_time: 2 }))
     return {
         catalog: vi.fn(async () => ({ wanted: ['changed'] })),
-        record: vi.fn(async () => true),
+        record: vi.fn(async (_format: string, records: { id: string }[]) => ({ succeeded: records, failed: [] })),
         full: vi.fn(async () => rows),
         detail: vi.fn(async (id: string) => ({ id, mapping: {}, update_time: 2 })),
     }
