@@ -345,12 +345,18 @@ edit('src/ui/Menu.tsx', [
     useEffect(() => { void claimDesktopRequest().then(ok => { if (ok) setExportOpen(true) }) }, [])"""),
 ])
 edit('src/ui/ExportDialog.tsx', [
-    ("import { exportAllToJson,", "import { managerActive, desktop, deliverRecords, localFormat } from '../personal/manager'\nimport { exportAllToJson,"),
+    ("import { exportAllToJson,", "import { managerActive, desktop, createRecordDelivery, localFormat } from '../personal/manager'\nimport { exportAllToJson,"),
     ("const { enableMeta, exportMetaList, exportAllLimit, imageMode } = useSettingContext()", """const { enableMeta, exportMetaList, exportAllLimit: normalLimit, imageMode } = useSettingContext()
     // Same maximum as the native bulk export slider, only for an explicit desktop request.
     const exportAllLimit = managerActive ? 20000 : normalLimit
+    const managerDelivery = useMemo(() => createRecordDelivery(record => desktop('record', record)), [])
     const startDelivery = useRef(false)"""),
-    ("{ label: 'Markdown', callback: exportAllToMarkdown, folder: true },","...(managerActive ? [{ label: localFormat, callback: deliverRecords, folder: false }] : []),\n        { label: 'Markdown', callback: exportAllToMarkdown, folder: true },"),
+    ("{ label: 'Markdown', callback: exportAllToMarkdown, folder: true },","...(managerActive ? [{ label: localFormat, callback: managerDelivery.batch, folder: false }] : []),\n        { label: 'Markdown', callback: exportAllToMarkdown, folder: true },"),
+    ("                    const leaveOutImages =", """                    if (managerActive && exportType === localFormat) {
+                        try { await managerDelivery.save(conversation) }
+                        catch { console.warn('[Exporter] Local delivery unconfirmed; retrying at the end of this batch.') }
+                    }
+                    const leaveOutImages ="""),
     ("const skipImages = exportType === 'JSON'","const skipImages = exportType === localFormat || exportType === 'JSON'"),
     ("if (result.succeeded.length > 0) {", "if (exportType !== localFormat && result.succeeded.length > 0) {"),
     ("        setExportReport(report)", """        if (exportType === localFormat) {
@@ -367,7 +373,42 @@ edit('src/ui/ExportDialog.tsx', [
     }, [selected, exportType, processing, exportAllFromApi])
 
     // Fetch projects on mount"""),
-    ("await fetchHiddenProjectConversations(projects, id => mainIds.has(id)", "return await fetchHiddenProjectConversations(projects, id => mainIds.has(id)"),
+    ("""        const loadHiddenProjectConversations = async (mainIds: Set<string>) => {
+            const projects = await fetchProjects()
+            if (!alive()) return
+            await fetchHiddenProjectConversations(projects, id => mainIds.has(id), exportAllLimit, (batch) => {
+                if (alive()) setHiddenConversations(prev => [...prev, ...batch])
+            })""", """        const projectNames = new Map<string, string>()
+        const pageMembership = new Map<string, Set<string>>()
+        const observeProjectPage = (projectId: string, items: ApiConversationItem[]) => {
+            if (!projectNames.has(projectId)) return
+            for (const item of items) {
+                const ids = pageMembership.get(item.id) ?? new Set<string>()
+                ids.add(projectId)
+                pageMembership.set(item.id, ids)
+            }
+        }
+        const projectFields = (id: string, candidates: unknown[]) => {
+            const ids = new Set(pageMembership.get(id))
+            for (const value of candidates) {
+                if (typeof value === 'string' && projectNames.has(value)) ids.add(value)
+            }
+            if (ids.size !== 1) return {}
+            const [projectId] = ids
+            return { project_id: projectId, project_name: projectNames.get(projectId) }
+        }
+        const loadHiddenProjectConversations = async (mainIds: Set<string>) => {
+            const projects = await fetchProjects()
+            if (!alive()) return
+            if (managerActive) {
+                for (const project of projects) {
+                    if (typeof project.id === 'string' && project.display?.name?.trim())
+                        projectNames.set(project.id, project.display.name.trim())
+                }
+            }
+            return await fetchHiddenProjectConversations(projects, id => mainIds.has(id), exportAllLimit, (batch) => {
+                if (alive()) setHiddenConversations(prev => [...prev, ...batch])
+            }, managerActive ? observeProjectPage : undefined)"""),
     ("const cache = selectedProjectId === null && listCache?", "const cache = !managerActive && selectedProjectId === null && listCache?"),
     ("                    await loadHiddenProjectConversations(new Set(items.map(c => c.id)))","""                    const extra = await loadHiddenProjectConversations(new Set(items.map(c => c.id)))
                     if (managerActive && alive() && extra) {
@@ -375,16 +416,17 @@ edit('src/ui/ExportDialog.tsx', [
                         const visible = [...new Map([...items, ...extra].map(row => [row.id, row])).values()]
                         const rows = visible.map(({ id, title, create_time, update_time, ...flags }) => ({
                             id, title, create_time, update_time,
-                            project_id: Reflect.get(flags, 'gizmo_id') ?? Reflect.get(flags, 'project_id'),\n                            is_archived: Reflect.get(flags, 'is_archived'), is_deleted: Reflect.get(flags, 'is_deleted'),
+                            ...projectFields(id, [flags.gizmo_id, Reflect.get(flags, 'project_id')]),
+                            is_archived: Reflect.get(flags, 'is_archived'), is_deleted: Reflect.get(flags, 'is_deleted'),
                             is_visible: Reflect.get(flags, 'is_visible'), status: Reflect.get(flags, 'status'),
                             deleted_at: Reflect.get(flags, 'deleted_at'), is_temporary_chat: flags.is_temporary_chat,
                         }))
                         const { wanted } = await desktop<{ wanted: string[] }>('catalog', { rows })
                         if (wanted.length && alive()) {
-                            const ids = new Set(wanted)
+                            const byId = new Map(visible.map(row => [row.id, row]))
                             startDelivery.current = true
                             setExportType(localFormat)
-                            setSelected(visible.filter(row => ids.has(row.id)))
+                            setSelected([...new Set(wanted)].flatMap(id => byId.get(id) ?? []))
                         }
                     }"""),
     ("                loadFailed = true", "                loadFailed = true\n                if (managerActive) void desktop('error', { message: 'Exporter 未能读完列表，保留上次索引。' }).catch(() => {})"),
@@ -393,6 +435,16 @@ edit('src/ui/ExportDialog.tsx', [
 
 # Reject a truncated native listing before it can replace the last local account snapshot.
 edit('src/api.ts', [
+    ("""    onBatch?: (batch: ApiConversationItem[]) => void,
+): Promise<ApiConversationItem[]> {
+    const found: ApiConversationItem[] = []""", """    onBatch?: (batch: ApiConversationItem[]) => void,
+    observeProjectPage?: (projectId: string, items: ApiConversationItem[]) => void,
+): Promise<ApiConversationItem[]> {
+    const found: ApiConversationItem[] = []"""),
+    ("""            const items = page.items ?? []
+            const missing = items.filter(c => !inMainList(c.id))""", """            const items = page.items ?? []
+            observeProjectPage?.(project.id, items)
+            const missing = items.filter(c => !inMainList(c.id))"""),
     ("            if (!result.items) {", '''            if (checkManagerFlag && (!Array.isArray(result.items) || result.has_missing_conversations ||
                 (typeof result.total === 'number' && result.items.length < limit && conversations.length + (result.items?.length ?? 0) < result.total))) {
                 throw new Error('Exporter returned an incomplete list')
@@ -429,7 +481,8 @@ import { managerActive, closeDesktopRequest, desktop,"""),
         const summary = failed ? (error || '部分正文交付失败，可以回会话簿重试')
             : finished ? '同步完成，可以关闭此标签页'
                 : deliveryState === 'listing' ? '正在读取会话清单'
-                    : progress.currentStatus === 'rate_limited' ? '正在按 Exporter 的速率限制等待'
+                    : progress.currentStatus === 'rate_limited'
+                        ? '正在按 Exporter 的速率限制等待' + (progress.rateLimitWaitSecs == null ? '' : '（' + progress.rateLimitWaitSecs + ' 秒）')
                         : '已读取正文 ' + progress.completed + ' / ' + progress.total
         return (
             <aside aria-label="会话簿同步" style={{position:'fixed', bottom:16, right:16, zIndex:2147483646, padding:'10px 14px', border:'1px solid #bbc9bd', borderRadius:8, background:'#f7faf7', color:'#203c2b', font:'14px system-ui', display:'flex', alignItems:'center', gap:12}}>

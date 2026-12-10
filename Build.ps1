@@ -63,7 +63,7 @@ try {
     Run 'node' @('--version')
     Run 'corepack' @('--version')
     # Check the installed version in PowerShell, avoiding node -e quoting rules.
-    $NodeVersionText = (& node -p 'process.versions.node' | Select-Object -First 1).Trim()
+    $NodeVersionText = (& node -p 'process.versions.node').Trim()
     if ($LASTEXITCODE -ne 0) { Fail 'Could not read Node version' }
     try { $NodeVersion = [Version]$NodeVersionText }
     catch { Fail ('Unrecognized Node version: ' + $NodeVersionText) }

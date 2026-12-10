@@ -1,4 +1,5 @@
 import type { ApiConversationWithId } from '../api'
+import type { BatchExportResult } from '../utils/exportTarget'
 import { GM_xmlhttpRequest } from 'vite-plugin-monkey/dist/client'
 
 // A ticket is created by the desktop button and is never sent to a remote host.
@@ -38,9 +39,26 @@ export async function claimDesktopRequest() {
     try { await desktop('hello', {}); managerActive = true; return true } catch { return false }
 }
 
-export async function deliverRecords(_format: string, records: ApiConversationWithId[]) {
-    for (const record of records) await desktop('record', record)
-    return { succeeded: records, failed: [] }
+export function createRecordDelivery(send: (record: ApiConversationWithId) => Promise<unknown>) {
+    const acknowledged = new Set<string>()
+    async function save(record: ApiConversationWithId) {
+        if (acknowledged.has(record.id)) return
+        await send(record)
+        acknowledged.add(record.id)
+    }
+    async function batch(_format: string, records: ApiConversationWithId[]): Promise<BatchExportResult> {
+        const result: BatchExportResult = { succeeded: [], failed: [] }
+        for (const record of records) {
+            try {
+                await save(record)
+                result.succeeded.push(record)
+            } catch (error) {
+                result.failed.push({ id: record.id, title: record.title || record.id, reason: String(error) })
+            }
+        }
+        return result
+    }
+    return { save, batch }
 }
 
 export function closeDesktopRequest() {
